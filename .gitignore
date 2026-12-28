@@ -1,0 +1,18 @@
+node_modules/
+.env
+data/
+*.log
+.DS_Store
+
+# 테스트·스크린샷 캡처용 임시 폴더
+test/.test-data/
+test/.test-uploads/
+test/.test-certs/
+test/.uitest-data/
+test/.uitest-uploads/
+.demo-data/
+.demo-uploads/
+.demo-assets/
+
+# 로컬 화면 캡처(배포에는 불필요)
+screens/
