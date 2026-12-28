@@ -3,7 +3,9 @@
 > 이 앱은 **한 번 배포하면** 선생님·학생 3명·학부모가 각자 폰에서 초대 코드로 입장해
 > 주간 숙제 계획, 사진/영상 인증, **웹 푸시 알림**까지 실제로 쓸 수 있어요.
 > 카톡 공유는 없고, 알림은 **웹 푸시 1가지**로만 보내요.
-> 서버 하나(Node.js + SQLite)에 DB·사진 저장·푸시·마감 체크 스케줄러가 모두 들어 있어요.
+> 서버 하나(Node.js + SQLite 또는 Supabase PostgreSQL · Storage)에 DB·사진 저장·푸시·마감 체크 스케줄러가 모두 들어 있어요.
+> Supabase 환경변수 4개(`DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET`)를 넣으면
+> Render 무료 플랜에서 재배포·재시작해도 **학생·숙제·인증 사진/영상·알림·세션·푸시 구독이 영구 보존**돼요.
 
 ---
 
@@ -19,7 +21,8 @@
 - 회원가입이 없어요. **받은 코드 하나로 입장하면 그 역할의 화면만** 열려요.
   (학생 = 본인 화면만 · 학부모 = 본인 자녀 보기 전용 · 선생님 = 전체 관리)
 - 숙제 항목 10개(영단어 50개, 독해 2지문 …)는 처음에 **기본 목록으로 들어 있어요.** 선생님 화면의 `출제 · 확인`에서 지우거나 새로 낼 수 있어요.
-- 무료 서버는 **0원으로 시작**할 수 있어요. 단, 무료 플랜의 저장 공간은 임시라서 재배포하면 데이터가 새로 시작돼요 → [6. 데이터 보존](#6-데이터-보존--백업-중요)을 꼭 읽어 주세요.
+- 무료 서버는 **0원으로 시작**할 수 있어요. Render 무료 플랜의 서버 저장 공간은 임시라서 재배포하면 사라지지만,
+  **Supabase 무료 프로젝트(PostgreSQL + Storage)** 를 연결하면 데이터가 영구 보존돼요 → [6. 데이터 보존](#6-데이터-보존--백업-중요)을 꼭 읽어 주세요.
 
 ---
 
@@ -108,6 +111,13 @@ npm test        # API 137개 항목 자동 점검 (서버를 따로 띄워서 �
 | `VAPID_PUBLIC_KEY` | 1-3에서 만든 Public Key |
 | `VAPID_PRIVATE_KEY` | 1-3에서 만든 Private Key |
 | `VAPID_SUBJECT` | `mailto:본인메일@example.com` |
+| `DATABASE_URL` | Supabase PostgreSQL 연결 문자열 (6-1 참고) |
+| `SUPABASE_URL` | Supabase 프로젝트 URL (`https://xxxxx.supabase.co`) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service_role 키 (서버 전용 비밀키) |
+| `SUPABASE_STORAGE_BUCKET` | `tutor-uploads` (기본값 그대로 두면 됨) |
+
+> Supabase 값 4개를 아직 모르겠으면 비워 두고 먼저 배포해도 돼요. 없으면 예전처럼 로컬 SQLite·로컬 디스크로 동작하고,
+> 나중에 Render → Environment 에서 값을 추가하면 다음 재배포부터 Supabase 로 바뀝니다. (단, 그 전에 로컬 저장소에 쌓인 데이터는 자동 이전되지 않아요 — 처음부터 Supabase 를 연결하는 걸 추천!)
 
 4. **Apply / Deploy** → 3~5분 뒤 `https://tutor-homework-pwa-xxxx.onrender.com` 주소가 생겨요.
 
@@ -119,17 +129,19 @@ npm test        # API 137개 항목 자동 점검 (서버를 따로 띄워서 �
    - Start Command: `npm start`
    - Instance Type: **Free**
    - Health Check Path: `/api/health`
-3. **Environment Variables** 에 위 표의 4개 + `NODE_VERSION=22.12.0`, `CHECK_INTERVAL_MS=60000` 추가.
+3. **Environment Variables** 에 위 표의 8개(선생님·VAPID 4개 + Supabase 4개) + `NODE_VERSION=22.12.0`, `CHECK_INTERVAL_MS=60000` 추가.
 4. **Create Web Service**.
 
 ### 배포 확인
 - 주소 뒤에 `/api/health` 를 붙여 열어 `{"ok":true,...}` 가 보이면 성공!
+- 응답의 `db.engine` 이 `postgres`, `storage.engine` 이 `supabase` 면 Supabase 영구 저장소가 연결된 거예요.
+  (`sqlite` / `local` 이면 Supabase 환경변수가 아직 안 들어간 상태)
 - 첫 접속은 무료 서버가 잠들어 있다 깨어나는 데 **30~60초** 걸릴 수 있어요. (두 번째부터는 빨라요)
 
 ### ⚠️ 무료 플랜의 두 가지 특징 (꼭 읽어 주세요)
 1. **15분 동안 아무도 접속하지 않으면 서버가 잠들어요.** 그동안은 마감 알림 스케줄러도 멈춰 있다가, 다음 접속 때 함께 깨어나요.
-   → 무료로 항상 깨어 있게 하려면 [UptimeRobot](https://uptimerobot.com) 같은 무료 감시 서비스를 써서 `https://내주소/api/health` 를 **5분마다** 찔러 주세요(HTTP 모니터, 무료 50개). 잠들지 않으면 마감 알림도 제때 가요.
-2. **무료 플랜은 저장 공간이 임시**라서, 재배포(새로 Deploy)하거나 서버가 재시작되면 DB·업로드 사진이 비워질 수 있어요. → 아래 [6. 데이터 보존](#6-데이터-보존--백업-중요) 참고.
+   → 무료로 항상 깨어 있게 하려면 [UptimeRobot](https://uptimerobot.com) 같은 무료 감시 서비스를 써서 `https://내주소/api/health` 를 **5분마다** 찔러 주세요(HTTP 모니터, 무료 50개). 잠들지 않으면 마감 알림도 제때 가고, Supabase 무료 프로젝트가 7일 동안 요청이 없어 잠시 멈추는 것도 함께 막아 줘요.
+2. **Render 무료 플랜의 로컬 저장 공간은 임시**라서, Supabase 를 연결하지 않으면 재배포·재시작 때 DB·업로드 사진이 비워질 수 있어요. → 아래 [6. 데이터 보존](#6-데이터-보존--백업-중요)에서 Supabase 연결만 해 두면 무료로 영구 보존돼요.
 
 ---
 
@@ -188,25 +200,39 @@ npm test        # API 137개 항목 자동 점검 (서버를 따로 띄워서 �
 
 ## 6. 데이터 보존 & 백업 (중요)
 
-이 앱의 DB(`data/app.db`)와 사진·영상(`data/uploads/`)은 **서버 폴더 안 파일**로 저장돼요.
+이 앱은 환경변수에 따라 두 가지 저장 방식을 자동으로 골라요.
 
-### 6-1. 0원으로 운영할 때
-- Render 무료 플랜은 재배포·재시작 때 저장소가 비워질 수 있어요.
-- 그래도 학생 폰 앨범의 원본 사진은 남아 있고, 재업로드도 간단해요. 가볍게 써 보는 단계라면 무료로 충분해요.
-- **중요한 날(시험 기간·수행평가 주간) 전에는** 아래 유료 디스크를 붙이는 걸 추천해요.
+| 환경변수 | 없을 때 (로컬 모드) | 있을 때 (영구 저장 모드) |
+|---|---|---|
+| `DATABASE_URL` | `data/app.db` SQLite 파일 | **Supabase PostgreSQL** (학생·숙제·인증기록·알림·세션·푸시 구독) |
+| `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` | `data/uploads/` 로컬 폴더 | **Supabase Storage 비공개 버킷** (사진·영상·썸네일) |
 
-### 6-2. 데이터를 영구 보존하려면 (Render 유료 디스크)
-1. Render 서비스 → **Settings → Instance Type** 을 Starter(유료, 2026년 기준 월 $7 안팎 — 요금은 바뀔 수 있어요)로 변경.
-2. **Disks → Add Disk** → Name `data`, Mount Path `/var/data`, Size `1 GB`.
-3. **Environment → Add Environment Variable**: `DATA_DIR` = `/var/data`.
-4. 저장 후 재배포 → 이제 DB·업로드가 `/var/data` 에 영구 보존됩니다.
+### 6-1. Supabase 무료 프로젝트 연결하기 (재배포해도 데이터 유지) ⭐
+1. [supabase.com](https://supabase.com) 에서 무료로 가입 → **New project** → 이름(예: `tutor-homework`)·DB 비밀번호·리전(한국과 가까운 `Northeast Asia (Seoul)` 등)을 고르고 생성해요. (1~2분 걸려요)
+2. 프로젝트가 열리면 **Connect** 버튼(또는 상단 **Connect**) → **Session pooler** 탭(또는 **Direct** 탭)에서 연결 문자열을 복사해요.
+   - `postgresql://postgres.xxxxx:비밀번호@aws-0-....pooler.supabase.com:5432/postgres` 같은 모양이에요. `<비밀번호>` 부분에 1단계에서 정한 DB 비밀번호를 넣으세요.
+   - 이 값을 Render 의 `DATABASE_URL` 에 넣습니다. (원격 주소라 SSL 은 서버가 자동으로 적용해요. Supabase 무료 프로젝트는 7일 동안 요청이 없으면 잠시 멈추는데, UptimeRobot 이 `/api/health` 를 계속 호출하면 방지돼요 — `/api/health` 가 가벼운 `SELECT 1` 로 DB 를 깨워 둡니다.)
+3. **Project Settings → API** 에서 두 값을 복사해요.
+   - **Project URL** → Render 의 `SUPABASE_URL`
+   - **service_role** 키(비밀 키, `anon` 키 아님!) → Render 의 `SUPABASE_SERVICE_ROLE_KEY`
+   - ⚠️ `service_role` 키는 서버 전용 비밀키예요. 절대 Git·채팅·화면 공유에 올리지 마세요.
+4. **Storage** 메뉴로 가면 버킷이 아직 없어도 괜찮아요. 서버가 시작할 때 `SUPABASE_STORAGE_BUCKET`(기본 `tutor-uploads`) 버킷이 있는지 확인하고, 없으면 **비공개(private)** 버킷으로 자동 생성해요. (생성 권한 문제 등으로 실패해도 서버는 계속 켜지고 `/api/health` 에 `storage.bucketReady:false` 로만 표시돼요 — 그때 Supabase Storage → New bucket 에서 `tutor-uploads` 를 **Public 은 끈 채** 직접 만들어 주세요.)
+5. Render → Environment 에 4개(`DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET=tutor-uploads`)를 넣고 저장(재배포)해요.
+6. 배포 후 `https://내주소/api/health` 를 열어 확인:
+   ```json
+   { "ok": true, "db": { "ok": true, "engine": "postgres" }, "storage": { "engine": "supabase", "bucket": "tutor-uploads", "bucketReady": true }, "push": { "configured": true, ... } }
+   ```
+   - `db.engine` 이 `postgres`, `storage.engine` 이 `supabase` 면 성공! 첫 실행 때 기존과 같은 기본 학생 3명·기본 숙제 10개가 자동으로 만들어져요.
+   - 이제 Render 에서 재배포·재시작을 해도 학생·숙제·인증 사진/영상·알림·세션·푸시 구독이 그대로 남아 있어요.
 
-> Fly.io · Railway 등 다른 호스팅을 쓴다면 그쪽의 “Volume(볼륨)”을 `/var/data` 에 붙이고 `DATA_DIR=/var/data` 만 넣으면 똑같이 동작해요.
-> 어떤 호스팅이든 `Build: npm install` / `Start: npm start` / Node 20+ 이면 됩니다.
+### 6-2. Supabase 없이 0원으로 써 보기
+- Render 무료 플랜은 로컬 저장소가 임시라서, 재배포·재시작 때 데이터가 비워질 수 있어요.
+- 가볍게 써 보는 단계라면 무료로 충분해요. 학생 폰 앨범의 원본 사진은 남아 있고 재업로드도 간단해요.
+- Render 유료 디스크를 쓰는 방법도 있어요: Instance Type 을 Starter(유료, 2026년 기준 월 $7 안팎 — 요금은 바뀔 수 있어요)로 바꾸고 **Disks → Add Disk** (Name `data`, Mount Path `/var/data`, 1 GB) → 환경변수 `DATA_DIR=/var/data`. Supabase 없이도 이렇게 영구 보존할 수 있어요.
 
 ### 6-3. 백업 (가끔)
-Render 대시보드 → 서비스 → **Shell** (또는 Files) 에서 `data/app.db*` 와 `data/uploads/` 를 내려받아 두면 돼요.
-복원할 때는 같은 경로에 다시 넣고 재배포하면 끝.
+- **Supabase 사용 시**: Supabase 대시보드 → **Storage** 에서 버킷 안 파일을 내려받고, **Table Editor** 나 SQL Editor(`SELECT * FROM students;` 등)로 데이터를 확인·보내기 할 수 있어요. 무료 플랜은 자동 백업이 제한적이라 중요한 주간 전에는 한 번씩 내려받아 두는 걸 추천해요.
+- **로컬 모드 사용 시**: Render 대시보드 → 서비스 → **Shell** (또는 Files) 에서 `data/app.db*` 와 `data/uploads/` 를 내려받아 두면 돼요. 복원할 때는 같은 경로에 다시 넣고 재배포하면 끝.
 
 ---
 
@@ -240,13 +266,16 @@ Render 대시보드 → 서비스 → **Shell** (또는 Files) 에서 `data/app.
 Safari 탭에서는 푸시가 안 돼요. 공유 → **홈 화면에 추가** 후, 홈 화면의 앱 아이콘으로 다시 열어 주세요.
 
 **Q. Render 재배포 뒤에 학생/숙제가 사라졌어요.**
-무료 플랜은 저장소가 임시예요. [6-2 데이터 보존](#6-2-데이터를-영구-보존하려면-render-유료-디스크)의 디스크를 붙이면 해결돼요. (기본 학생 3명과 기본 숙제 목록은 자동으로 다시 만들어져요)
+Render 무료 플랜의 로컬 저장소는 임시예요. [6-1 Supabase 연결](#6-1-supabase-무료-프로젝트-연결하기-재배포해도-데이터-유지-)을 해 두면 재배포해도 데이터가 그대로 남아요. (기본 학생 3명과 기본 숙제 목록은 빈 DB 에서 자동으로 다시 만들어져요)
 
 **Q. 선생님 코드를 잊었어요.**
 Render → Environment → `TEACHER_CODE` 값을 확인/수정하면 돼요.
 
 **Q. 다른 무료 호스팅을 써도 되나요?**
-네. Node 20 이상에서 `npm install` → `npm start` 가 되는 곳이면 어디든 됩니다. 파일 저장이 필요하니 **디스크/볼륨이 있는지**만 확인하세요.
+네. Node 20 이상에서 `npm install` → `npm start` 가 되는 곳이면 어디든 됩니다. 영구 보존은 파일 저장(디스크/볼륨) 또는 Supabase 환경변수 4개로 해결하세요.
+
+**Q. Supabase 를 연결했는데 `db.engine` 이 `sqlite` 로 나와요.**
+Render → Environment 에 `DATABASE_URL` 이 실제로 들어갔는지(빈 값·오타·줄바꿈 확인), 저장 후 재배포했는지 확인하세요. 연결 문자열의 비밀번호가 틀리면 서버 로그에 `[db] PostgreSQL 초기화 실패` 가 찍혀요.
 
 ---
 
@@ -255,8 +284,9 @@ Render → Environment → `TEACHER_CODE` 값을 확인/수정하면 돼요.
 - [ ] `npm run vapid` 로 VAPID 키 2개 확보
 - [ ] 2단계: GitHub 저장소에 코드 올림
 - [ ] 3단계: Render 배포 + 환경변수 4개(`TEACHER_CODE`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`) 입력
-- [ ] `/api/health` 에서 `ok:true` 확인
+- [ ] (권장) Supabase 프로젝트 생성 → Render Environment 에 `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET` 추가
+- [ ] `/api/health` 에서 `ok:true` + `db.engine:"postgres"` + `storage.engine:"supabase"` 확인
 - [ ] 4단계: 선생님 코드로 입장 → 학생 이름·초대 코드 확인 → 학생·학부모에게 전달
 - [ ] 5단계: 폰 홈 화면 추가 → `알림 켜기` → `알림 테스트 보내기` 성공
-- [ ] (선택) UptimeRobot으로 `/api/health` 5분마다 깨우기
-- [ ] (선택) 중요한 주간 전에는 Render 유료 디스크 + `DATA_DIR=/var/data`
+- [ ] (선택) UptimeRobot으로 `/api/health` 5분마다 깨우기 (Render 잠들기 + Supabase 7일 비활성 방지)
+- [ ] (선택) Render 유료 디스크 + `DATA_DIR=/var/data` (Supabase 없이 영구 보존하고 싶을 때)

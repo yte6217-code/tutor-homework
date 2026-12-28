@@ -16,25 +16,25 @@ function normalizeCode(code) {
  *  - 학생 코드   → student (본인만)
  *  - 학부모 코드 → parent (본인 자녀 보기 전용)
  */
-function resolveCode(rawCode) {
+async function resolveCode(rawCode) {
   const code = normalizeCode(rawCode);
   if (!code) return null;
 
-  if (code === normalizeCode(db.teacherCode())) {
+  if (code === normalizeCode(await db.teacherCode())) {
     return { role: 'teacher', student: null };
   }
-  const stu = db.findStudentByStudentCode(code);
+  const stu = await db.findStudentByStudentCode(code);
   if (stu) return { role: 'student', student: stu };
 
-  const parent = db.findStudentByParentCode(code);
+  const parent = await db.findStudentByParentCode(code);
   if (parent) return { role: 'parent', student: parent };
 
   return null;
 }
 
-function createSession(role, studentId) {
+async function createSession(role, studentId) {
   const token = crypto.randomBytes(32).toString('hex');
-  const expiresAt = db.createSession(token, role, studentId);
+  const expiresAt = await db.createSession(token, role, studentId);
   return { token, expiresAt };
 }
 
@@ -45,45 +45,53 @@ function tokenFromRequest(req) {
   return null;
 }
 
-function loadSessionRaw(token) {
+async function loadSessionRaw(token) {
   if (!token) return null;
-  const s = db.getSession(token);
+  const s = await db.getSession(token);
   if (!s) return null;
-  if (s.expires_at < Date.now()) {
-    db.deleteSession(token);
+  if (Number(s.expires_at) < Date.now()) {
+    await db.deleteSession(token);
     return null;
   }
   return s;
 }
 
 /** API용: Authorization: Bearer <token> 만 허용 */
-function requireAuth(req, res, next) {
-  const h = req.headers.authorization || '';
-  const token = h.toLowerCase().startsWith('bearer ') ? h.slice(7).trim() : null;
-  const s = loadSessionRaw(token);
-  if (!s) return res.status(401).json({ error: '로그인이 필요해요. 초대 코드로 다시 입장해 주세요.', code: 'UNAUTHORIZED' });
-  let student = null;
-  if (s.student_id) {
-    student = db.getStudent(s.student_id);
-    if (!student) return res.status(401).json({ error: '학생 정보를 찾을 수 없어요.', code: 'UNAUTHORIZED' });
+async function requireAuth(req, res, next) {
+  try {
+    const h = req.headers.authorization || '';
+    const token = h.toLowerCase().startsWith('bearer ') ? h.slice(7).trim() : null;
+    const s = await loadSessionRaw(token);
+    if (!s) return res.status(401).json({ error: '로그인이 필요해요. 초대 코드로 다시 입장해 주세요.', code: 'UNAUTHORIZED' });
+    let student = null;
+    if (s.student_id) {
+      student = await db.getStudent(s.student_id);
+      if (!student) return res.status(401).json({ error: '학생 정보를 찾을 수 없어요.', code: 'UNAUTHORIZED' });
+    }
+    req.session = s;
+    req.student = student;
+    req.token = token;
+    next();
+  } catch (err) {
+    next(err);
   }
-  req.session = s;
-  req.student = student;
-  req.token = token;
-  next();
 }
 
 /** 미디어용: 헤더 또는 ?t= 토큰 허용 */
-function requireAuthOrQueryToken(req, res, next) {
-  const token = tokenFromRequest(req);
-  const s = loadSessionRaw(token);
-  if (!s) return res.status(401).json({ error: '로그인이 필요해요.', code: 'UNAUTHORIZED' });
-  let student = null;
-  if (s.student_id) student = db.getStudent(s.student_id);
-  req.session = s;
-  req.student = student;
-  req.token = token;
-  next();
+async function requireAuthOrQueryToken(req, res, next) {
+  try {
+    const token = tokenFromRequest(req);
+    const s = await loadSessionRaw(token);
+    if (!s) return res.status(401).json({ error: '로그인이 필요해요.', code: 'UNAUTHORIZED' });
+    let student = null;
+    if (s.student_id) student = await db.getStudent(s.student_id);
+    req.session = s;
+    req.student = student;
+    req.token = token;
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 function requireRole(...roles) {

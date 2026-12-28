@@ -56,13 +56,13 @@ function historyPayload(row, token) {
 }
 
 /** 그 날짜가 '마감 지남'인지 (과거 날짜이거나, 오늘이고 지금이 마감 시간 이후) */
-function isPastDate(studentId, date, today, nowMin) {
+async function isPastDate(studentId, date, today, nowMin) {
   if (date < today) return true;
   if (date > today) return false;
-  return nowMin >= T.hmToMin(db.getDue(studentId, date));
+  return nowMin >= T.hmToMin(await db.getDue(studentId, date));
 }
 
-function buildWeek(student, token) {
+async function buildWeek(student, token) {
   const nowMs = Date.now();
   const today = T.todayStr();
   const nowMin = T.minutesOfDay(nowMs);
@@ -70,10 +70,19 @@ function buildWeek(student, token) {
   const dates = T.weekDates(weekStart);
   const weekEnd = dates[6];
 
-  const items = db.listItems(student.id);
+  // 서로 독립된 조회는 한 번에(병렬로) 가져와 원격 DB 왕복을 줄입니다.
+  const [items, assignments, weekSubs, dueRows, planSend, historyRows] = await Promise.all([
+    db.listItems(student.id),
+    db.listAssignments(student.id, weekStart, weekEnd),
+    db.listSubmissionsBetween(student.id, weekStart, weekEnd),
+    db.listDueTimes(student.id, weekStart, weekEnd),
+    db.latestPlanSend(student.id, weekStart),
+    db.listHistory(student.id, 60)
+  ]);
+
   const itemMap = new Map(items.map((it) => [it.id, it]));
-  const assignments = db.listAssignments(student.id, weekStart, weekEnd);
-  const weekSubs = db.listSubmissionsBetween(student.id, weekStart, weekEnd);
+  const dueMap = new Map(dueRows.map((r) => [r.date, r.due]));
+  const dueFor = (date) => dueMap.get(date) || student.default_due || '21:00';
 
   const assignByDate = new Map(dates.map((d) => [d, []]));
   for (const a of assignments) {
@@ -89,7 +98,7 @@ function buildWeek(student, token) {
     return {
       date,
       dow,
-      due: db.getDue(student.id, date),
+      due: dueFor(date),
       isToday: date === today,
       isPast: date < today,
       itemIds,
@@ -104,13 +113,15 @@ function buildWeek(student, token) {
     if (itemIds.length) {
       if (subs.length === itemIds.length) state = 'done';
       else if (subs.length > 0) state = 'partial';
-      else state = isPastDate(student.id, date, today, nowMin) ? 'miss' : 'todo';
+      else {
+        const past = date < today || (date === today && nowMin >= T.hmToMin(dueFor(date)));
+        state = past ? 'miss' : 'todo';
+      }
     }
     return { date, dow, state, count: itemIds.length, subCount: subs.length };
   });
 
-  const planSend = db.latestPlanSend(student.id, weekStart);
-  const todayDue = db.getDue(student.id, today);
+  const todayDue = dueFor(today);
   const todayPast = nowMin >= T.hmToMin(todayDue);
 
   const todayItems = days.find((d) => d.date === today)?.itemIds || [];
@@ -132,7 +143,7 @@ function buildWeek(student, token) {
     })
   };
 
-  const history = db.listHistory(student.id, 60).map((r) => historyPayload(r, token));
+  const history = historyRows.map((r) => historyPayload(r, token));
 
   const stats = {
     subs: weekSubs.length,
@@ -154,12 +165,16 @@ function buildWeek(student, token) {
     todayData,
     history,
     stats,
-    planSentAt: planSend ? planSend.sent_at : null
+    planSentAt: planSend ? planSend.sent_at : null,
+    subByKey
   };
 }
 
-function studentHome(student, token) {
-  const w = buildWeek(student, token);
+async function studentHome(student, token) {
+  const [w, notificationRows] = await Promise.all([
+    buildWeek(student, token),
+    db.listStudentNotifications(student.id, 30)
+  ]);
   return {
     today: w.today,
     weekStart: w.weekStart,
@@ -178,7 +193,7 @@ function studentHome(student, token) {
       stats: w.stats,
       history: w.history
     },
-    notifications: db.listStudentNotifications(student.id, 30).map((n) => ({
+    notifications: notificationRows.map((n) => ({
       id: n.id,
       type: n.type,
       text: n.text,
@@ -189,41 +204,30 @@ function studentHome(student, token) {
   };
 }
 
-function parentHome(student, token) {
-  const w = buildWeek(student, token);
+async function parentHome(student, token) {
+  const w = await buildWeek(student, token);
   let total = 0;
   let done = 0;
   let remain = 0;
   let miss = 0;
 
-  const days = w.days.map((d) => {
-    const its = d.itemIds.map((id) => {
-      const it = w.itemMap.get(id);
-      const sub = w.weekSubMap ? null : null;
-      return { id, title: it.title, method: it.method };
-    });
-    void its;
-    return d;
-  });
-  void days;
-
   const dayRows = w.dates.map((date, dow) => {
     const day = w.days[dow];
     const cell = w.cells[dow];
-    const past = isPastDate(student.id, date, w.today, w.nowMin);
+    const past = date < w.today || (date === w.today && w.nowMin >= T.hmToMin(day.due));
     const items = day.itemIds.map((id) => {
       const it = w.itemMap.get(id);
-      const subRow = db.getSubmission(student.id, date, id);
-      const rev = subRow ? db.getReview(subRow.id) : null;
+      const subRow = w.subByKey.get(`${date}|${id}`) || null;
+      const reviewed = !!(subRow && subRow.reviewed_at);
       let status;
-      if (subRow) status = rev ? 'done' : 'wait';
+      if (subRow) status = reviewed ? 'done' : 'wait';
       else status = past ? 'miss' : 'todo';
       return {
         id,
         title: it.title,
         method: it.method,
         status,
-        feedback: rev ? rev.feedback || '' : ''
+        feedback: reviewed ? subRow.feedback || '' : ''
       };
     });
     items.forEach((x) => {
@@ -267,8 +271,8 @@ function calcTeacherStatus(student, w) {
   const itemIds = todayDay ? todayDay.itemIds : [];
   const items = itemIds.map((id) => {
     const it = w.itemMap.get(id);
-    const sub = db.getSubmission(student.id, w.today, id);
-    const rev = sub ? db.getReview(sub.id) : null;
+    const sub = w.subByKey.get(`${w.today}|${id}`) || null;
+    const rev = sub && sub.reviewed_at ? { feedback: sub.feedback || '', reviewed_at: sub.reviewed_at } : null;
     return { item: it, sub, rev };
   });
   const subCount = items.filter((x) => x.sub).length;
@@ -285,8 +289,9 @@ function calcTeacherStatus(student, w) {
     pending,
     unsub,
     past,
-    due: w.todayData ? w.todayData.due : db.getDue(student.id, w.today)
+    due: w.todayData ? w.todayData.due : student.default_due
   };
+  void student;
 
   if (items.length === 0) {
     if (w.planSentAt) {
@@ -326,42 +331,54 @@ function calcTeacherStatus(student, w) {
   return res;
 }
 
-function teacherBoard(token) {
+async function teacherBoard(token) {
   const today = T.todayStr();
   const weekStart = T.weekStartOf(today);
-  const students = db.listStudents().map((st) => {
-    const w = buildWeek(st, token);
-    const status = calcTeacherStatus(st, w);
-    // 오늘 마지막 숙제 권고 시각
-    const recs = db
-      .listStudentNotifications(st.id, 30)
-      .filter((n) => n.type === 'recommend' && T.dateStrOf(n.created_at) === today);
-    const lastRec = recs[0] || null;
+  const allStudents = await db.listStudents();
 
-    // 오늘 인증 항목 상세
-    const todayDay = w.days.find((d) => d.date === today);
-    const itemIds = todayDay ? todayDay.itemIds : [];
-    const items = itemIds.map((id) => {
-      const it = w.itemMap.get(id);
-      const sub = db.getSubmission(st.id, today, id);
-      const rev = sub ? db.getReview(sub.id) : null;
+  const students = await Promise.all(
+    allStudents.map(async (st) => {
+      const [w, notificationRows] = await Promise.all([
+        buildWeek(st, token),
+        db.listStudentNotifications(st.id, 30)
+      ]);
+      const status = calcTeacherStatus(st, w);
+      // 오늘 마지막 숙제 권고 시각
+      const recs = notificationRows.filter(
+        (n) => n.type === 'recommend' && T.dateStrOf(n.created_at) === today
+      );
+      const lastRec = recs[0] || null;
+
+      // 오늘 인증 항목 상세
+      const todayDay = w.days.find((d) => d.date === today);
+      const itemIds = todayDay ? todayDay.itemIds : [];
+      const items = itemIds.map((id) => {
+        const it = w.itemMap.get(id);
+        const sub = w.subByKey.get(`${today}|${id}`) || null;
+        const rev = sub && sub.reviewed_at ? { feedback: sub.feedback || '', reviewed_at: sub.reviewed_at } : null;
+        return {
+          id: it.id,
+          title: it.title,
+          method: it.method,
+          sub: sub ? subPayload(sub, token) : null,
+          review: reactReview(rev)
+        };
+      });
+
       return {
-        id: it.id,
-        title: it.title,
-        method: it.method,
-        sub: sub ? subPayload(sub, token) : null,
-        review: reactReview(rev)
+        ...studentPublic(st, true),
+        status: { ...status, items },
+        recAt: lastRec ? lastRec.created_at : null
       };
-    });
+    })
+  );
 
-    return {
-      ...studentPublic(st, true),
-      status: { ...status, items },
-      recAt: lastRec ? lastRec.created_at : null
-    };
-  });
+  const [notificationRows, unreadCount] = await Promise.all([
+    db.listTeacherNotifications(100),
+    db.countUnreadTeacher()
+  ]);
 
-  const notifications = db.listTeacherNotifications(100).map((n) => ({
+  const notifications = notificationRows.map((n) => ({
     id: n.id,
     type: n.type,
     text: n.text,
@@ -381,7 +398,7 @@ function teacherBoard(token) {
     dateLabel: T.dateWithDowFull(today),
     students,
     notifications,
-    unreadCount: db.countUnreadTeacher()
+    unreadCount
   };
 }
 
@@ -390,12 +407,18 @@ function reactReview(rev) {
   return { feedback: rev.feedback || '', reviewedAt: rev.reviewed_at };
 }
 
-function teacherCheck(token) {
+async function teacherCheck(token) {
   const today = T.todayStr();
   const weekStart = T.weekStartOf(today);
   const weekEnd = T.addDays(weekStart, 6);
 
-  const pending = db.listPendingSubmissions().map((s) => ({
+  const [pendingRows, confirmedRows, allStudents] = await Promise.all([
+    db.listPendingSubmissions(),
+    db.listConfirmedSubmissions(30),
+    db.listStudents()
+  ]);
+
+  const pending = pendingRows.map((s) => ({
     id: s.id,
     studentId: s.student_id,
     student: {
@@ -412,7 +435,7 @@ function teacherCheck(token) {
     fullUrl: mediaUrl(s.id, 'full', token)
   }));
 
-  const done = db.listConfirmedSubmissions(30).map((s) => ({
+  const done = confirmedRows.map((s) => ({
     id: s.id,
     studentId: s.student_id,
     student: {
@@ -429,25 +452,30 @@ function teacherCheck(token) {
     fullUrl: mediaUrl(s.id, 'full', token)
   }));
 
-  const itemsByStudent = db.listStudents().map((st) => {
-    const assignments = db.listAssignments(st.id, weekStart, weekEnd);
-    const byItem = new Map();
-    for (const a of assignments) {
-      if (!byItem.has(a.item_id)) byItem.set(a.item_id, []);
-      byItem.get(a.item_id).push(T.dowOf(a.date));
-    }
-    return {
-      id: st.id,
-      name: st.name,
-      items: db.listItems(st.id).map((it) => ({
-        id: it.id,
-        title: it.title,
-        method: it.method,
-        note: it.note || '',
-        days: (byItem.get(it.id) || []).sort((a, b) => a - b)
-      }))
-    };
-  });
+  const itemsByStudent = await Promise.all(
+    allStudents.map(async (st) => {
+      const [assignments, items] = await Promise.all([
+        db.listAssignments(st.id, weekStart, weekEnd),
+        db.listItems(st.id)
+      ]);
+      const byItem = new Map();
+      for (const a of assignments) {
+        if (!byItem.has(a.item_id)) byItem.set(a.item_id, []);
+        byItem.get(a.item_id).push(T.dowOf(a.date));
+      }
+      return {
+        id: st.id,
+        name: st.name,
+        items: items.map((it) => ({
+          id: it.id,
+          title: it.title,
+          method: it.method,
+          note: it.note || '',
+          days: (byItem.get(it.id) || []).sort((a, b) => a - b)
+        }))
+      };
+    })
+  );
 
   return { today, weekStart, weekEnd, pending, done, itemsByStudent };
 }

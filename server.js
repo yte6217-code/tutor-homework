@@ -6,8 +6,10 @@ const path = require('path');
 const express = require('express');
 const T = require('./src/time');
 const db = require('./src/db');
+const storage = require('./src/storage');
 const push = require('./src/push');
 const scheduler = require('./src/scheduler');
+const ah = require('./src/async-handler');
 
 const authRoutes = require('./src/routes/auth');
 const teacherRoutes = require('./src/routes/teacher');
@@ -47,16 +49,30 @@ app.use(
 );
 
 /* ---------- API ---------- */
-app.get('/api/health', (req, res) => {
-  res.json({
-    ok: true,
-    name: '과외 숙제 관리 PWA',
-    time: new Date().toISOString(),
-    todayKst: T.todayStr(),
-    nowKst: T.timeStrOf(),
-    push: push.status()
-  });
-});
+app.get(
+  '/api/health',
+  ah(async (req, res) => {
+    // DB 연결 확인(SELECT 1) + 스토리지·푸시 상태.
+    // 외부 핑(UptimeRobot 등)이 이 주소를 호출하면 Render 잠 깨우기와 Supabase 7일 비활성 방지가 함께 됩니다.
+    const dbHealth = await db.health();
+    let pushStatus;
+    try {
+      pushStatus = await push.status();
+    } catch (e) {
+      pushStatus = { configured: false, error: String((e && e.message) || e).slice(0, 200) };
+    }
+    res.status(dbHealth.ok ? 200 : 503).json({
+      ok: dbHealth.ok,
+      name: '과외 숙제 관리 PWA',
+      time: new Date().toISOString(),
+      todayKst: T.todayStr(),
+      nowKst: T.timeStrOf(),
+      db: dbHealth,
+      storage: storage.health(),
+      push: pushStatus
+    });
+  })
+);
 
 app.use('/api', authRoutes);
 app.use('/api/teacher', teacherRoutes);
@@ -85,13 +101,17 @@ app.use((err, req, res, next) => {
 
 let cleanupTimer = null;
 
-function start(port = Number(process.env.PORT) || 3000) {
-  push.ensureVapid();
-  db.cleanupSessions();
+async function start(port = Number(process.env.PORT) || 3000) {
+  // DB(PostgreSQL 또는 SQLite) 스키마·시드 준비가 끝난 뒤에 서버를 엽니다.
+  await db.ready();
+  await push.ensureVapid();
+  await db.cleanupSessions();
+  // Supabase Storage 버킷 확인(없으면 private 생성 시도). 실패해도 로그만 남기고 서버는 계속 뜹니다.
+  await storage.ensureBucket();
 
-  cleanupTimer = setInterval(() => {
+  cleanupTimer = setInterval(async () => {
     try {
-      db.cleanupSessions();
+      await db.cleanupSessions();
     } catch (e) {
       console.error('[server] 세션 정리 오류:', e);
     }
@@ -104,8 +124,12 @@ function start(port = Number(process.env.PORT) || 3000) {
   const server = app.listen(port, () => {
     console.log(`[server] 과외 숙제 관리 PWA 실행 중 → http://localhost:${port}`);
     console.log(`[server] 기준 시간대: ${T.TZ} · 오늘 ${T.todayStr()} ${T.timeStrOf()}`);
+    console.log(`[server] 저장소: DB=${db.engine} · 파일=${storage.engine}${storage.engine === 'supabase' ? ` (bucket: ${storage.BUCKET})` : ''}`);
     if (process.env.NODE_ENV !== 'production') {
-      console.log(`[server] 선생님 코드(로컬 기본값): ${db.teacherCode()}`);
+      Promise.resolve()
+        .then(() => db.teacherCode())
+        .then((code) => console.log(`[server] 선생님 코드(로컬 기본값): ${code}`))
+        .catch(() => {});
     } else {
       console.log('[server] 선생님 코드는 TEACHER_CODE 환경변수로 설정합니다.');
     }
@@ -113,7 +137,14 @@ function start(port = Number(process.env.PORT) || 3000) {
 
   const shutdown = () => {
     scheduler.stopScheduler();
-    server.close(() => process.exit(0));
+    server.close(async () => {
+      try {
+        await db.close();
+      } catch (e) {
+        /* 무시 */
+      }
+      process.exit(0);
+    });
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
@@ -122,7 +153,10 @@ function start(port = Number(process.env.PORT) || 3000) {
 }
 
 if (require.main === module) {
-  start();
+  start().catch((err) => {
+    console.error('[server] 시작하지 못했어요:', err);
+    process.exit(1);
+  });
 }
 
 module.exports = { app, start };

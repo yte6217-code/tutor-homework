@@ -10,6 +10,12 @@ test/.test-uploads/
 test/.test-certs/
 test/.uitest-data/
 test/.uitest-uploads/
+test/.pg-data/
+test/.pg-uploads/
+test/.storage-data/
+test/.storage-uploads/
+test/.storage-local-data/
+test/.storage-local-uploads/
 .demo-data/
 .demo-uploads/
 .demo-assets/

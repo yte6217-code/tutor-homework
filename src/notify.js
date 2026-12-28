@@ -13,8 +13,8 @@ const TONES = {
  * 알림을 DB에 남기고, 같은 내용을 웹 푸시로도 보냅니다.
  * 푸시 발송은 await 하지 않고(응답을 막지 않도록) 백그라운드로 돌립니다.
  */
-function notify({ audience, studentId, type, text, tone, title, tag, url }) {
-  const row = db.addNotification(audience, studentId, type, text, tone);
+async function notify({ audience, studentId, type, text, tone, title, tag, url }) {
+  const row = await db.addNotification(audience, studentId, type, text, tone);
   const pushTitle = title || (audience === 'teacher' ? '과외 숙제 관리 · 선생님' : '과외 숙제 관리');
   push
     .sendPush({

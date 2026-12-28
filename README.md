@@ -4,7 +4,8 @@
 `tutor-homework-app/index.html` 다크 테마 시안의 디자인(`#0F1115` / `#161920` / `#1E222B`, 보더 `#2A2F3A`, Pretendard, 화이트 주 버튼, 그린·앰버·레드·블루 상태 배지)을 그대로 계승했어요.
 
 - 프런트: 의존성 없는 바닐라 HTML/CSS/JS PWA (`public/`, 번들러·빌드 없음)
-- 백엔드: Node.js + Express + SQLite(`better-sqlite3`) + `web-push`(VAPID) + `multer` 업로드 + 내장 스케줄러
+- 백엔드: Node.js + Express + SQLite(`better-sqlite3`) 또는 **Supabase PostgreSQL**(`pg`) + **Supabase Storage** + `web-push`(VAPID) + `multer` 업로드 + 내장 스케줄러
+- 영구 저장: `DATABASE_URL` 이 있으면 PostgreSQL, `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` 가 있으면 Supabase Storage(비공개 버킷)로 자동 전환 — 없으면 기존 로컬 SQLite·디스크 그대로 동작
 - 실행: **`npm install && npm start`** → http://localhost:3000
 - 배포: [DEPLOY_GUIDE.md](./DEPLOY_GUIDE.md) (초보자용 Render 무료 배포 + 아이폰/안드로이드 홈 화면·알림 설정)
 - 화면 시안: [screens/](./screens) (390px 다크 테마 실제 작동 화면 9장)
@@ -86,7 +87,11 @@ tutor-homework-pwa/
 ├─ DEPLOY_GUIDE.md           초보자용 한국어 배포·폰 설정 가이드
 ├─ src/
 │  ├─ time.js                Asia/Seoul 날짜/주간(월~일)/마감 계산
-│  ├─ db.js                  SQLite 스키마 · 시드(학생 3명·기본 숙제) · 데이터 접근
+│  ├─ db.js                  DB 파사드 — DATABASE_URL 유무로 PostgreSQL/SQLite 엔진 자동 선택
+│  ├─ db/sqlite.js           SQLite 스키마 · 시드(학생 3명·기본 숙제) · 데이터 접근
+│  ├─ db/pg.js               PostgreSQL(Supabase) 스키마 · 시드 · 비동기 데이터 접근 (동일 인터페이스)
+│  ├─ storage.js             업로드 저장소 어댑터 — Supabase Storage(비공개 버킷) / 로컬 디스크
+│  ├─ async-handler.js       Express 4 async 라우트 오류 전달 헬퍼
 │  ├─ auth.js                초대 코드 판별 · 세션 토큰 · 역할 가드 · 로그인 시도 제한
 │  ├─ data.js                학생/학부모/선생님 응답 형태 조립
 │  ├─ notify.js              알림 DB 기록 + 웹 푸시 발송
@@ -110,8 +115,10 @@ tutor-homework-pwa/
 │  ├─ make-demo-assets.py    스크린샷용 샘플 공책 사진·영상 생성
 │  └─ capture-screens.mjs    데모 데이터 시드 + Playwright 390px 캡처
 ├─ test/
-│  ├─ api-test.mjs           API 통합 테스트 (171개 항목, 목 HTTPS 푸시 서버 포함)
-│  └─ ui-test.mjs            Playwright UI 종단간 테스트 (61개 항목)
+│  ├─ api-test.mjs           API 통합 테스트 (173개 항목, 목 HTTPS 푸시 서버 포함 · 로컬 SQLite 모드)
+│  ├─ ui-test.mjs            Playwright UI 종단간 테스트 (61개 항목)
+│  ├─ pg-engine-test.mjs     PostgreSQL 엔진·라우트·스케줄러 검증 (pg-mem 메모리 PG, 92개 항목)
+│  └─ storage-supabase-test.mjs  Supabase Storage 모의 서버로 업로드·미디어·삭제 검증 (31개 항목)
 ├─ screens/                  디자인 시안 9장 (실제 앱 캡처 · 01~08 + 05b)
 └─ data/                     (런타임 생성, gitignore) app.db · uploads/
 ```
@@ -137,7 +144,7 @@ tutor-homework-pwa/
 | `DELETE /api/student/submissions/:id` | 학생 | 확인 전 다시 올리기 |
 | `GET /api/parent/home` | 학부모 | 본인 자녀 보기 전용 |
 | `GET /api/media/:id/:variant?t=토큰` | 선생님 / 본인 / 학부모 | 인증 원본·썸네일 (소유자 검증) |
-| `GET /api/health` | 공개 | 상태 확인 · 푸시 설정 요약 |
+| `GET /api/health` | 공개 | 상태 확인 (`db: {ok, engine}` · `storage: {engine}` · `push` 요약, 가벼운 `SELECT 1`) |
 
 ## 로컬 실행 · 테스트
 
@@ -146,11 +153,14 @@ npm install
 npm start                # http://localhost:3000
 npm test                 # API 통합 테스트 (테스트용 서버 자동 기동, 실제 HTTP·업로드·푸시 발송 경로 검증)
 npm run test:ui          # Playwright UI 종단간 테스트 (playwright 모듈 필요)
+npm run test:pg          # PostgreSQL 엔진 + Express 라우트 + 스케줄러 (pg-mem 메모리 PostgreSQL)
+npm run test:storage     # Supabase Storage 모의 서버로 업로드·미디어 스트리밍·삭제 검증
 npm run vapid            # VAPID 키 생성
 npm run screens          # 데모 시드 + screens/ 캡처 (playwright + python3 PIL/ffmpeg 필요)
 ```
 
 ### 테스트가 확인하는 것
-- **API (`test/api-test.mjs`, 171개 통과)** — 초대 코드 로그인/역할 분리(403·401), 학생 추가·초대 코드 자동 발급(발급 코드로 학생/학부모 로그인 · 권한 없는 토큰 401/403 · 이름 1~15자/공백 검증), 학년 표기 없음(응답에 `grade` 필드 없음), 구독·발송(aes128gcm·VAPID 헤더를 로컬 목 HTTPS 서버로 수신, 실패 구독 기록), 숙제 출제·배분·자동 분배·마감·계획 보내기(409 UNPLACED 포함), 사진/영상 업로드·타입 검증·다시 올리기, 선생님 확인/피드백, 미디어 접근 제어(본인 외 403), 학부모 요약, 미제출 스케줄러 문장·중복 방지·완료 시 해제, 권고 3톤, 이름/코드 재발급(옛 코드 401), 서버 오류 로그 0건
+- **API (`test/api-test.mjs`, 173개 통과)** — 초대 코드 로그인/역할 분리(403·401), 학생 추가·초대 코드 자동 발급(발급 코드로 학생/학부모 로그인 · 권한 없는 토큰 401/403 · 이름 1~15자/공백 검증), 학년 표기 없음(응답에 `grade` 필드 없음), 구독·발송(aes128gcm·VAPID 헤더를 로컬 목 HTTPS 서버로 수신, 실패 구독 기록), 숙제 출제·배분·자동 분배·마감·계획 보내기(409 UNPLACED 포함), 사진/영상 업로드·타입 검증·다시 올리기, 선생님 확인/피드백, 미디어 접근 제어(본인 외 403), 학부모 요약, 미제출 스케줄러 문장·중복 방지·완료 시 해제, 권고 3톤, 이름/코드 재발급(옛 코드 401), 서버 오류 로그 0건
 - **UI (`test/ui-test.mjs`, 61개 통과)** — 실제 Chromium 390px에서 코드 입장(오류 코드 포함) → 숙제 담기 → 자동 균등 분배 → 마감 시간 변경 → 계획 보내기 → 사진 선택·미리보기·인증 제출 → 내 기록 → 선생님 확인·피드백·새 숙제 출제·권고(수험생) → **`+ 학생 추가`(이름만 → 코드 즉시 발급·복사) → 새 학생·학부모 코드로 바로 입장** → 학부모 보기 전용 → 학생 화면 배너/쌤 한마디 반영, 학년 표시 0건, 콘솔·서버 오류 0건
+- **PG·Storage 코드 경로 (`test/pg-engine-test.mjs` 92개 · `test/storage-supabase-test.mjs` 31개 통과)** — PostgreSQL 호환 메모리 DB(pg-mem)와 Supabase Storage 모의 서버로 스키마·시드·전체 CRUD·라우트·스케줄러·사진 업로드/미디어 스트리밍/삭제를 검증 (실제 원격 Supabase 접속 검증은 아님)
 - **화면 캡처 (`scripts/capture-screens.mjs`)** — 9개 화면(01~08 + 05b), 390px 다크 테마, 가로 넘침 0 · 탭바 겹침 0 · 시트 뷰포트 내 표시 확인, 콘솔 오류 0건

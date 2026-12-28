@@ -7,41 +7,55 @@ const ICON = '/icons/icon-192.png';
 
 let configured = false;
 let configSource = 'none';
+let ensurePromise = null;
 
-function ensureVapid() {
+async function ensureVapid() {
   if (configured) return true;
+  if (ensurePromise) return ensurePromise;
 
-  let publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
-  let privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
-  let source = 'env';
+  ensurePromise = (async () => {
+    let publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
+    let privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
+    let source = 'env';
 
-  if (!publicKey || !privateKey) {
-    publicKey = db.getSetting('vapid_public') || '';
-    privateKey = db.getSetting('vapid_private') || '';
-    source = 'db';
+    if (!publicKey || !privateKey) {
+      publicKey = (await db.getSetting('vapid_public')) || '';
+      privateKey = (await db.getSetting('vapid_private')) || '';
+      source = 'db';
+    }
+
+    if (!publicKey || !privateKey) {
+      const keys = webpush.generateVAPIDKeys();
+      publicKey = keys.publicKey;
+      privateKey = keys.privateKey;
+      await db.setSetting('vapid_public', publicKey);
+      await db.setSetting('vapid_private', privateKey);
+      source = 'generated';
+      console.log('[push] VAPID 키가 없어 새로 만들었어요. 배포할 때는 환경변수(VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY)에 넣어 주세요.');
+    }
+
+    const subject = (process.env.VAPID_SUBJECT || 'mailto:teacher@example.com').trim();
+    webpush.setVapidDetails(
+      subject.startsWith('mailto:') || subject.startsWith('https:') ? subject : `mailto:${subject}`,
+      publicKey,
+      privateKey
+    );
+
+    configured = true;
+    configSource = source;
+    return true;
+  })();
+
+  try {
+    return await ensurePromise;
+  } finally {
+    ensurePromise = null;
   }
-
-  if (!publicKey || !privateKey) {
-    const keys = webpush.generateVAPIDKeys();
-    publicKey = keys.publicKey;
-    privateKey = keys.privateKey;
-    db.setSetting('vapid_public', publicKey);
-    db.setSetting('vapid_private', privateKey);
-    source = 'generated';
-    console.log('[push] VAPID 키가 없어 새로 만들었어요. 배포할 때는 환경변수(VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY)에 넣어 주세요.');
-  }
-
-  const subject = (process.env.VAPID_SUBJECT || 'mailto:teacher@example.com').trim();
-  webpush.setVapidDetails(subject.startsWith('mailto:') || subject.startsWith('https:') ? subject : `mailto:${subject}`, publicKey, privateKey);
-
-  configured = true;
-  configSource = source;
-  return true;
 }
 
-function getPublicKey() {
-  ensureVapid();
-  return (process.env.VAPID_PUBLIC_KEY || '').trim() || db.getSetting('vapid_public') || '';
+async function getPublicKey() {
+  await ensureVapid();
+  return (process.env.VAPID_PUBLIC_KEY || '').trim() || (await db.getSetting('vapid_public')) || '';
 }
 
 /**
@@ -50,9 +64,9 @@ function getPublicKey() {
  * studentId: student audience일 때 필수
  */
 async function sendPush({ audience, studentId, title, body, tag, url }) {
-  ensureVapid();
+  await ensureVapid();
 
-  const subs = db.listPushSubscriptions(audience, studentId);
+  const subs = await db.listPushSubscriptions(audience, studentId);
   const result = { total: subs.length, sent: 0, failed: 0, removed: 0 };
   if (!subs.length) return result;
 
@@ -77,8 +91,8 @@ async function sendPush({ audience, studentId, title, body, tag, url }) {
         urgency: 'high'
       });
       result.sent++;
-      db.touchPushSubscription(sub.endpoint, true);
-      db.logPush({
+      await db.touchPushSubscription(sub.endpoint, true);
+      await db.logPush({
         audience,
         studentId,
         title: payloadTitle(title),
@@ -92,8 +106,8 @@ async function sendPush({ audience, studentId, title, body, tag, url }) {
       result.failed++;
       const code = err && err.statusCode ? err.statusCode : 0;
       const msg = code ? `HTTP ${code} ${err.body || err.message || ''}`.trim() : String((err && err.message) || err);
-      db.touchPushSubscription(sub.endpoint, false);
-      db.logPush({
+      await db.touchPushSubscription(sub.endpoint, false);
+      await db.logPush({
         audience,
         studentId,
         title: payloadTitle(title),
@@ -104,7 +118,7 @@ async function sendPush({ audience, studentId, title, body, tag, url }) {
       });
       // 404 / 410: 구독이 사라진 기기 → 목록에서 제거
       if (code === 404 || code === 410) {
-        db.deletePushSubscription(sub.endpoint);
+        await db.deletePushSubscription(sub.endpoint);
         result.removed++;
       }
     }
@@ -116,13 +130,13 @@ function payloadTitle(title) {
   return title || '과외 숙제 관리';
 }
 
-function status() {
-  ensureVapid();
+async function status() {
+  await ensureVapid();
   return {
     configured,
     source: configSource,
-    publicKeyTail: getPublicKey().slice(-8),
-    subscriptions: db.countPushSubscriptions()
+    publicKeyTail: (await getPublicKey()).slice(-8),
+    subscriptions: await db.countPushSubscriptions()
   };
 }
 

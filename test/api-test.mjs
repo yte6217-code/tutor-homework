@@ -171,6 +171,8 @@ try {
   {
     const health = await api('GET', '/api/health');
     ok(health.status === 200 && health.data.ok, 'GET /api/health 200', health.data);
+    ok(health.data.db && health.data.db.ok === true && health.data.db.engine === 'sqlite', 'health.db: sqlite 연결 ok', health.data.db);
+    ok(health.data.storage && health.data.storage.engine === 'local', 'health.storage: 로컬 디스크 엔진', health.data.storage);
     ok(health.data.todayKst === '2026-12-28' || /^\d{4}-\d{2}-\d{2}$/.test(health.data.todayKst), 'KST 오늘 날짜 계산됨', health.data.todayKst);
     ok(typeof health.data.push.publicKeyTail === 'string' && health.data.push.configured, 'VAPID 키 준비됨');
 

@@ -1,6 +1,13 @@
 # Render Blueprint — https://render.com/docs/blueprint-spec
 # Render 대시보드 → New → Blueprint → 이 저장소를 고르면 아래 설정으로 바로 배포됩니다.
 # 아래 sync:false 값들은 배포 화면에서 직접 입력합니다.
+#
+# [영구 저장소 — Supabase]
+# - DATABASE_URL 이 있으면 SQLite 대신 PostgreSQL(Supabase)을 사용합니다.
+#     Supabase 대시보드 → Connect → Session pooler(또는 Direct) URI 복사
+# - SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY 가 있으면 사진/영상이 Supabase Storage
+#   비공개 버킷(SUPABASE_STORAGE_BUCKET, 기본 tutor-uploads)에 저장됩니다.
+# - 이 값들을 비워 두면 기존처럼 로컬 SQLite + 로컬 디스크로 동작합니다.
 services:
   - type: web
     name: tutor-homework-pwa
@@ -22,3 +29,16 @@ services:
         sync: false
       - key: CHECK_INTERVAL_MS
         value: 60000
+      # ---- Supabase 영구 저장소 (Project Settings → Database / API 에서 복사) ----
+      # PostgreSQL 연결 문자열 (Session pooler URI 권장, 비밀번호 포함)
+      - key: DATABASE_URL
+        sync: false
+      # Supabase 프로젝트 URL (예: https://xxxxx.supabase.co)
+      - key: SUPABASE_URL
+        sync: false
+      # Supabase service_role 키 (서버 전용 비밀키 — 절대 공개하면 안 됨)
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      # 사진·영상 저장 버킷 이름 (기본값 tutor-uploads, 없으면 서버가 private 버킷 생성 시도)
+      - key: SUPABASE_STORAGE_BUCKET
+        value: tutor-uploads
